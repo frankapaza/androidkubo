@@ -7,6 +7,7 @@ const { createPool, limpiarTmpGestiones,
         registrarGestiones,
         dedupGestionesVarios }       = require('../../../shared/ingesta/mcob');
 const { notificarEjecucion }         = require('../../../shared/ingesta/notificar');
+const { completarTrasIngesta }       = require('../../../shared/ingesta/reporte-mensual');
 const { acquireLock }                = require('../../../shared/ingesta/lock');
 const { hostDe, parsearRespuesta, resumirServidores, parchearServidor, parchearServidores } = require('./ipb-servidores');
 
@@ -151,6 +152,10 @@ async function cargarEnBD(pool, registros, fecha, estado) {
   estado.fase = 'dedup_sql';
   const inact = await dedupGestionesVarios(pool, fechaDDMMYYYY(fecha));
   console.log(`[ipbusiness] dedup SQL: ${inact} duplicados inactivados (${fechaDDMMYYYY(fecha)})`);
+
+  // Si la fecha ya pasó por el job del reporte mensual, agrega lo que llegó tarde.
+  estado.fase = 'reporte_mensual';
+  estado.reporteMensual = await completarTrasIngesta(pool, fecha, 'ipbusiness');
   return inact;
 }
 

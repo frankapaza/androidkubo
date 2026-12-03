@@ -11,6 +11,7 @@ const { intentarCampana, fetchCampanaConReintento, sleep } = require('../../../s
 const { construirReconciliacion, calcularStatus, esDiaHabilLima, parchearReconciliacion } = require('./reconciliacion');
 const { acquireLock }                = require('../../../shared/ingesta/lock');
 const { notificarEjecucion }         = require('../../../shared/ingesta/notificar');
+const { completarTrasIngesta }       = require('../../../shared/ingesta/reporte-mensual');
 
 const DOWNLOADS_DIR = path.resolve(process.env.DOWNLOAD_DIR || './descargas');
 const KEY_CRYPT     = process.env.KEY_CRYPT;
@@ -197,6 +198,7 @@ async function ejecutarDirigido(pool, { host, user, camps, fecha }) {
       const inact = await dedupGestionesVarios(pool, fechaDisplay);
       if (inact > 0) console.log(`[wolkvox] dirigido dedup: ${inact} duplicados inactivados (${fechaDisplay})`);
     } catch (e) { console.error(`[wolkvox] dirigido dedup falló: ${e.message}`); }
+    resumen.reporteMensual = await completarTrasIngesta(pool, fecha, 'wolkvox');
   }
 
   // Parchear la reconciliación persistida (history + last_run si aplica)
@@ -364,6 +366,11 @@ async function ejecutar() {
             console.log('[wolkvox] dedup SQL: sin duplicados en TBL_GESTION_VARIOS');
           }
           estado.dupInactivados = inactivados;
+
+          // Carga tardía (ej. viernes cargado el domingo): si el job del reporte mensual ya
+          // procesó esa fecha, se agregan las gestiones que no alcanzó a tomar.
+          estado.fase = 'reporte_mensual';
+          estado.reporteMensual = await completarTrasIngesta(pool, fecha, 'wolkvox');
         }
       }
     }

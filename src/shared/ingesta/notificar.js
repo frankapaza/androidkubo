@@ -55,6 +55,9 @@ function buildHtml(estado, displayName) {
     estado.registrosValidos != null
       ? row('Registros insertados', `${estado.registrosValidos}${estado.totalRegistros != null ? ` de ${estado.totalRegistros} recibidos` : ''}`) : '',
     estado.duracion         ? row('Duración',           estado.duracion) : '',
+    estado.detalle          ? row('Detalle',            String(estado.detalle).replace(/</g, '&lt;')) : '',
+    estado.reporteMensual && estado.reporteMensual.accion === 'completar'
+      ? row('Reporte mensual', `${estado.reporteMensual.insertadas} filas agregadas (carga tardía)`) : '',
     estado.fase && !ok      ? row('Fase',               estado.fase) : '',
   ].filter(Boolean).join('');
 
