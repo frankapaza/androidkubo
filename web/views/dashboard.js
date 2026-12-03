@@ -699,7 +699,10 @@ async function openSendNow(autoId, displayName) {
     var r = await fetch('/api/clients/'+CID+'/automations/'+autoId+'/proxima-ejecucion');
     if (r.ok) info = await r.json();
   } catch {}
-  var conFecha = autoId === 'wolkvox';
+  var conFecha = autoId === 'wolkvox' || autoId === 'incobro';
+  var fechaHint = autoId === 'wolkvox'
+    ? 'Procesa todos los servidores para esa fecha, sin importar el turno.'
+    : 'Procesa las llamadas de esa fecha.';
   var hoy = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Lima' });
   var prox = info.proxima;
   var procesaIso = info.procesa ? info.procesa.slice(0,4)+'-'+info.procesa.slice(4,6)+'-'+info.procesa.slice(6,8) : null;
@@ -708,7 +711,7 @@ async function openSendNow(autoId, displayName) {
   if (conFecha) {
     html += '<label style="display:block;text-align:left;font-size:12px;color:#51515d;margin-bottom:12px">Fecha a procesar' +
             '<input type="date" id="swal-fecha" value="' + hoy + '" max="' + hoy + '" class="swal2-input" style="margin:6px 0 0;width:100%;box-sizing:border-box">' +
-            '<span class="send-chk-hint">Procesa todos los servidores para esa fecha, sin importar el turno.</span></label>';
+            '<span class="send-chk-hint">' + fechaHint + '</span></label>';
   }
   if (prox) {
     html += '<label class="send-chk">' +

@@ -12,6 +12,7 @@
     "surgir:descarga": "node src/clientes/contactoeficaz/surgir/rpa/descargaCrm.js",
     "ingesta:wolkvox": "node src/clientes/contactoeficaz/ingesta/wolkvox.js",
     "ingesta:ipbusiness": "node src/clientes/contactoeficaz/ingesta/ipbusiness.js",
+    "ingesta:incobro": "node src/clientes/incobro/ingesta/incobro.js",
     "reporte:gestiones": "node src/clientes/contactoeficaz/reporte/gestiones.js",
     "web": "node web/server.js",
     "web:seed": "node web/seed.js",

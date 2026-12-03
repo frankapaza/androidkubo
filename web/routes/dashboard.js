@@ -107,10 +107,12 @@ router.post('/api/clients/:clientId/automations/:automationId/rerun', requireAut
     return res.status(403).json({ error: 'Bot inactivo. Actívalo primero desde el dashboard.' });
   }
 
-  // Fecha manual (YYYYMMDD) solo para wolkvox: procesa todos los servidores sin importar el turno.
+  // Fecha manual (YYYYMMDD): wolkvox procesa todos los servidores sin importar el turno;
+  // incobro procesa esa fecha en vez de la del horario.
+  const FECHA_ENV = { wolkvox: 'WOLKVOX_FECHA', incobro: 'INCOBRO_FECHA' };
   const fecha = req.body?.fecha;
   if (fecha !== undefined) {
-    if (req.params.automationId !== 'wolkvox') return res.status(400).json({ error: 'fecha solo disponible para wolkvox' });
+    if (!FECHA_ENV[req.params.automationId]) return res.status(400).json({ error: 'fecha no disponible para esta automatización' });
     const errFecha = validarFechaManual(fecha);
     if (errFecha) return res.status(400).json({ error: errFecha });
   }
@@ -125,7 +127,7 @@ router.post('/api/clients/:clientId/automations/:automationId/rerun', requireAut
   req.socket.setTimeout(10 * 60 * 1000);
 
   const proc = spawn('node', [automation.script], {
-    env: { ...process.env, ...(fecha ? { WOLKVOX_FECHA: fecha } : {}) },
+    env: { ...process.env, ...(fecha ? { [FECHA_ENV[req.params.automationId]]: fecha } : {}) },
     cwd: ROOT,
   });
 
