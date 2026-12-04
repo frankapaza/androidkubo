@@ -39,30 +39,49 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // El servidor de gestioncrm no envía el certificado intermedio (Let's Encrypt YE2), y su raíz (ISRG
 // Root YE) aún no viene en Node. Windows lo completa solo; Linux no (UNABLE_TO_VERIFY_LEAF_SIGNATURE).
-// Se suman a las raíces de Node: el intermedio YE2 y Root YE firmada por ISRG Root X2 (certs/), más los
-// certificados del sistema. Requiere Node >= 22.19 / 24.5.
+// Cada descarga se hace con https y ca = raíces de Node + el intermedio YE2 y Root YE firmada por
+// ISRG Root X2 (certs/). No depende de la versión de Node ni de variables de entorno.
 const CERTS_API = path.join(__dirname, 'certs', 'letsencrypt-ye.pem');
 
-function confiarCertificadosApi() {
+let caApi = null;
+function certificadosApi() {
+  if (caApi) return caApi;
   const tls = require('tls');
-  if (typeof tls.setDefaultCACertificates !== 'function' || typeof tls.getCACertificates !== 'function') {
-    console.warn(`[incobro] Node ${process.version} sin tls.setDefaultCACertificates: arrancar con NODE_EXTRA_CA_CERTS=${CERTS_API}`);
-    return;
-  }
   let extra = [];
   try {
     extra = fs.readFileSync(CERTS_API, 'utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) || [];
   } catch (e) { console.warn(`[incobro] no se pudo leer ${CERTS_API}: ${e.message}`); }
-  let sistema = [];
-  try { sistema = tls.getCACertificates('system'); } catch { /* sin almacén del sistema */ }
-  try {
-    tls.setDefaultCACertificates([...new Set([...tls.getCACertificates('default'), ...sistema, ...extra])]);
-  } catch (e) { console.warn(`[incobro] no se pudieron cargar certificados: ${e.message}`); }
+  caApi = [...tls.rootCertificates, ...extra];
+  return caApi;
 }
 
-// "fetch failed" no dice nada: se agrega la causa (ej. UNABLE_TO_VERIFY_LEAF_SIGNATURE, ECONNREFUSED).
+// GET que devuelve el JSON. Errores: HTTP nnn, timeout (name=TimeoutError) o el de red/TLS con su code.
+function getJson(url, timeoutMs = FETCH_TIMEOUT_MS) {
+  const u = new URL(url);
+  const mod = u.protocol === 'http:' ? require('http') : require('https');
+  const opciones = u.protocol === 'http:' ? {} : { ca: certificadosApi() };
+  return new Promise((resolve, reject) => {
+    const req = mod.get(u, opciones, res => {
+      const trozos = [];
+      res.on('data', c => trozos.push(c));
+      res.on('error', reject);
+      res.on('end', () => {
+        const cuerpo = Buffer.concat(trozos).toString('utf8');
+        if (res.statusCode < 200 || res.statusCode >= 300) return reject(new Error(`HTTP ${res.statusCode}`));
+        try { resolve(JSON.parse(cuerpo)); } catch (e) { reject(new Error(`respuesta no es JSON: ${e.message}`)); }
+      });
+    });
+    req.setTimeout(timeoutMs, () => {
+      const e = new Error('timeout'); e.name = 'TimeoutError'; req.destroy(e);
+    });
+    req.on('error', reject);
+  });
+}
+
+// Mensaje de error de descarga con la causa (ej. UNABLE_TO_VERIFY_LEAF_SIGNATURE, ECONNREFUSED).
 function describirErrorFetch(err) {
   if (err.name === 'TimeoutError') return `timeout ${FETCH_TIMEOUT_MS / 1000}s`;
+  if (err.code && !String(err.message).includes(err.code)) return `${err.message} (${err.code})`;
   const c = err.cause;
   const causa = c && (c.code || c.message);
   return causa && !String(err.message).includes(causa) ? `${err.message} (${causa})` : err.message;
@@ -258,9 +277,7 @@ function lockPath(cfg) {
 // ─── API ──────────────────────────────────────────────────────────────────────
 
 async function listarLlamadas(url) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const json = await res.json();
+  const json = await getJson(url);
   if (json.status === false) throw new Error(`API status=false${json.mensaje ? `: ${json.mensaje}` : ''}`);
   return Array.isArray(json.informacion) ? json.informacion : [];
 }
@@ -488,7 +505,7 @@ async function ejecutar(cfg) {
 
 async function main() {
   fs.mkdirSync(DOWNLOADS_DIR, { recursive: true });
-  confiarCertificadosApi();
+
   let salida;
   try {
     const cfg = leerConfig();
@@ -514,5 +531,5 @@ if (require.main === module) {
 
 module.exports = {
   main, parsearLlamada, construirObservacion, construirUrl, getCampanas, fechaDesdeEnv, fechaDDMMYYYY,
-  homologar, normalizarTelefono, construirIndiceTelefonos, confiarCertificadosApi, describirErrorFetch,
+  homologar, normalizarTelefono, construirIndiceTelefonos, getJson, describirErrorFetch,
 };
