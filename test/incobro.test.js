@@ -137,3 +137,25 @@ test('fechaDesdeEnv: acepta YYYYMMDD o yyyy-MM-dd; vacío = null', () => {
 test('fechaDDMMYYYY', () => {
   assert.strictEqual(fechaDDMMYYYY('2026-11-25'), '25/11/2026');
 });
+
+test('describirErrorFetch: agrega la causa al "fetch failed"', () => {
+  const { describirErrorFetch } = require('../src/clientes/incobro/ingesta/incobro');
+  const e = new TypeError('fetch failed');
+  e.cause = Object.assign(new Error('unable to verify'), { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' });
+  assert.strictEqual(describirErrorFetch(e), 'fetch failed (UNABLE_TO_VERIFY_LEAF_SIGNATURE)');
+  assert.strictEqual(describirErrorFetch(new Error('HTTP 500')), 'HTTP 500');
+  assert.match(describirErrorFetch(Object.assign(new Error('x'), { name: 'TimeoutError' })), /^timeout/);
+});
+
+test('certs/letsencrypt-ye.pem: intermedio YE2 y Root YE firmada por ISRG Root X2', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const { X509Certificate } = crypto;
+  const pem = fs.readFileSync(path.join(__dirname, '../src/clientes/incobro/ingesta/certs/letsencrypt-ye.pem'), 'utf8');
+  const certs = pem.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g).map(p => new X509Certificate(p));
+  assert.strictEqual(certs.length, 2);
+  assert.match(certs[0].subject, /CN=YE2/);
+  assert.match(certs[1].subject, /CN=Root YE/);
+  assert.match(certs[1].issuer, /CN=ISRG Root X2/);
+  assert.ok(certs[0].verify(certs[1].publicKey), 'YE2 firmado por Root YE');
+});

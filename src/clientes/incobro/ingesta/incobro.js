@@ -37,20 +37,35 @@ const OBS_MAX = 600; // DES_OBS_VC VarChar(600)
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// El servidor de gestioncrm no envía el certificado intermedio: curl/navegador en Windows lo
-// completan solos, Node no (UNABLE_TO_VERIFY_LEAF_SIGNATURE). Se suman los certificados del
-// sistema a los de Node (Node >= 22.19 / 24.5). En versiones anteriores: NODE_OPTIONS=--use-system-ca.
-function confiarCertificadosSistema() {
+// El servidor de gestioncrm no envía el certificado intermedio (Let's Encrypt YE2), y su raíz (ISRG
+// Root YE) aún no viene en Node. Windows lo completa solo; Linux no (UNABLE_TO_VERIFY_LEAF_SIGNATURE).
+// Se suman a las raíces de Node: el intermedio YE2 y Root YE firmada por ISRG Root X2 (certs/), más los
+// certificados del sistema. Requiere Node >= 22.19 / 24.5.
+const CERTS_API = path.join(__dirname, 'certs', 'letsencrypt-ye.pem');
+
+function confiarCertificadosApi() {
   const tls = require('tls');
   if (typeof tls.setDefaultCACertificates !== 'function' || typeof tls.getCACertificates !== 'function') {
-    console.warn('[incobro] Node sin tls.setDefaultCACertificates: si falla el certificado, usar NODE_OPTIONS=--use-system-ca');
+    console.warn(`[incobro] Node ${process.version} sin tls.setDefaultCACertificates: arrancar con NODE_EXTRA_CA_CERTS=${CERTS_API}`);
     return;
   }
+  let extra = [];
   try {
-    tls.setDefaultCACertificates([...new Set([
-      ...tls.getCACertificates('default'), ...tls.getCACertificates('system'),
-    ])]);
-  } catch (e) { console.warn(`[incobro] no se pudieron cargar certificados del sistema: ${e.message}`); }
+    extra = fs.readFileSync(CERTS_API, 'utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) || [];
+  } catch (e) { console.warn(`[incobro] no se pudo leer ${CERTS_API}: ${e.message}`); }
+  let sistema = [];
+  try { sistema = tls.getCACertificates('system'); } catch { /* sin almacén del sistema */ }
+  try {
+    tls.setDefaultCACertificates([...new Set([...tls.getCACertificates('default'), ...sistema, ...extra])]);
+  } catch (e) { console.warn(`[incobro] no se pudieron cargar certificados: ${e.message}`); }
+}
+
+// "fetch failed" no dice nada: se agrega la causa (ej. UNABLE_TO_VERIFY_LEAF_SIGNATURE, ECONNREFUSED).
+function describirErrorFetch(err) {
+  if (err.name === 'TimeoutError') return `timeout ${FETCH_TIMEOUT_MS / 1000}s`;
+  const c = err.cause;
+  const causa = c && (c.code || c.message);
+  return causa && !String(err.message).includes(causa) ? `${err.message} (${causa})` : err.message;
 }
 
 // ─── Funciones puras (testeadas en test/incobro.test.js) ──────────────────────
@@ -274,7 +289,7 @@ async function descargarCampana(cfg, fecha, campana) {
         llamadas,
       };
     } catch (err) {
-      ultimoError = err.name === 'TimeoutError' ? `timeout ${FETCH_TIMEOUT_MS / 1000}s` : err.message;
+      ultimoError = describirErrorFetch(err);
       console.error(`[incobro] campaña ${campana} intento ${intento} error: ${ultimoError}`);
       if (intento <= MAX_REINTENTOS) await sleep(BACKOFF_MS * intento);
     }
@@ -473,7 +488,7 @@ async function ejecutar(cfg) {
 
 async function main() {
   fs.mkdirSync(DOWNLOADS_DIR, { recursive: true });
-  confiarCertificadosSistema();
+  confiarCertificadosApi();
   let salida;
   try {
     const cfg = leerConfig();
@@ -499,5 +514,5 @@ if (require.main === module) {
 
 module.exports = {
   main, parsearLlamada, construirObservacion, construirUrl, getCampanas, fechaDesdeEnv, fechaDDMMYYYY,
-  homologar, normalizarTelefono, construirIndiceTelefonos,
+  homologar, normalizarTelefono, construirIndiceTelefonos, confiarCertificadosApi, describirErrorFetch,
 };
