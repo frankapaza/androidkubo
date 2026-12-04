@@ -1,14 +1,18 @@
-// Completa BD_MCOB.REPORTE.TBL_GESTIONES_MENSUAL con las gestiones de CALL.TBL_GESTION_VARIOS
-// (Wolkvox, IPBusiness, cargas manuales) que llegaron DESPUÉS de que el job antiguo procesó el día.
+// Carga y completa BD_MCOB.REPORTE.TBL_GESTIONES_MENSUAL (solo guarda el mes en curso; el mes
+// anterior se borra a mano el día 2 o 3).
 //
-// El job antiguo (fuera de este repo) toma una foto de cada día una sola vez; lo que se carga
-// más tarde (ej. Santander Temprana 27/11/2026, cargado el 29/11) nunca entra al reporte.
+// Cada día tiene dos bloques:
+//   - CODIGO_TIPO=1 (gestiones del CRM, CALL.TBL_GESTION_CALL): la vista REPORTE.VW_GESTIONES_MES las
+//     muestra EN VIVO solo para hoy; al día siguiente hay que guardarlas en la tabla. La consulta se
+//     toma de la propia vista (bloque antes del UNION ALL) cambiando "hoy" por el día a cargar.
+//   - CODIGO_TIPO=2 (CALL.TBL_GESTION_VARIOS: Wolkvox, IPBusiness, cargas manuales).
 //
-// Reglas (acordadas):
-//   - Solo AGREGA lo que falta (anti-join por CODIGO_TIPO=2 + CODIGO). Nunca borra lo del job antiguo.
-//   - Solo actúa si el reporte YA tiene filas de ese día; si no, el job antiguo aún no pasó y lo
-//     tomará él (así no duplicamos).
-//   - La consulta replica el bloque TIPO=2 de ETL.SP_PROCESAR_GESTIONES (copiado del script original).
+// Reglas:
+//   - Nunca borra. Tipo 2 solo AGREGA lo que falta (anti-join por CODIGO_TIPO=2 + CODIGO), así
+//     también entran las cargas tardías (ej. Santander Temprana 27/11/2026, cargado el 29/11).
+//   - Crear un día que no existe (tipo 1 + tipo 2) lo hace solo el job diario (crearDia), nunca
+//     para hoy. Wolkvox/IPBusiness solo completan días que ya existen.
+//   - La consulta tipo 2 replica el bloque TIPO=2 de ETL.SP_PROCESAR_GESTIONES (copiado del script original).
 const sql = require('mssql');
 
 // Columnas de REPORTE.TBL_GESTIONES_MENSUAL en orden.
@@ -109,10 +113,58 @@ function aISO(fecha) {
 }
 
 // Decide qué hacer según el estado del reporte para ese día.
-function decidirAccion({ filasReporteDia, faltantes }) {
-  if (filasReporteDia === 0) return 'esperar_job';   // el job antiguo aún no procesó el día
+function decidirAccion({ filasReporteDia, faltantes, crearDia = false }) {
+  if (filasReporteDia === 0) return crearDia ? 'crear' : 'esperar_job'; // el día lo crea el job diario
   if (faltantes === 0)       return 'al_dia';
   return 'completar';
+}
+
+// yyyy-MM-dd de hoy en Lima
+function hoyLima() {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Lima' });
+}
+
+const FILTRO_HOY = /CONVERT\s*\(\s*DATE\s*,\s*TX\.FEC_GEST_DT\s*\)\s*=\s*CONVERT\s*\(\s*DATE\s*,\s*GETDATE\s*\(\s*\)\s*\)/gi;
+
+// De la definición de REPORTE.VW_GESTIONES_MES saca la consulta tipo 1 (gestiones del CRM) para el
+// rango [@ini, @fin) y las columnas en el orden de la vista. Falla si la vista cambió de forma.
+function extraerConsultaTipo1(definicion) {
+  const txt = String(definicion || '');
+  const ini = txt.search(/SELECT\s+GES\.TIPO\s+AS\s+CODIGO_TIPO/i);
+  const union = txt.search(/\bUNION\s+ALL\b/i);
+  if (ini < 0 || union < ini) throw new Error('VW_GESTIONES_MES: no se encontró el bloque tipo 1');
+  let consulta = txt.slice(ini, union);
+  const hits = consulta.match(FILTRO_HOY) || [];
+  if (hits.length !== 1) throw new Error(`VW_GESTIONES_MES: se esperaba 1 filtro de fecha de hoy, hay ${hits.length}`);
+  consulta = consulta.replace(FILTRO_HOY, 'TX.FEC_GEST_DT >= @ini AND TX.FEC_GEST_DT < @fin');
+  if (/GETDATE\s*\(/i.test(consulta)) throw new Error('VW_GESTIONES_MES: el bloque tipo 1 usa GETDATE() en otro lugar');
+
+  const resto = txt.slice(union).replace(/^UNION\s+ALL/i, '');
+  const m = resto.match(/^\s*SELECT\s+([\s\S]+?)\s+FROM\s+REPORTE\.TBL_GESTIONES_MENSUAL\b/i);
+  if (!m) throw new Error('VW_GESTIONES_MES: no se encontró la lista de columnas de la tabla');
+  const columnas = m[1].split(',').map(c => c.trim().replace(/^\[|\]$/g, ''));
+  const desconocidas = columnas.filter(c => !COLUMNAS.includes(c));
+  if (desconocidas.length || columnas.length < 40) {
+    throw new Error(`VW_GESTIONES_MES: columnas inesperadas (${desconocidas.join(', ') || columnas.length})`);
+  }
+  return { consulta, columnas };
+}
+
+// Guarda las gestiones del CRM (tipo 1) de un día pasado. Devuelve las filas insertadas
+// (en dry, las que se insertarían).
+async function cargarTipo1(pool, iso, { dryRun, timeoutMs }) {
+  const def = await pool.request().query(
+    "SELECT OBJECT_DEFINITION(OBJECT_ID('REPORTE.VW_GESTIONES_MES')) AS d");
+  const { consulta, columnas } = extraerConsultaTipo1(def.recordset[0].d);
+  if (dryRun) {
+    const c = await nuevoRequest(pool, iso, timeoutMs).query(`SELECT COUNT_BIG(*) AS n FROM (${consulta}) X`);
+    return Number(c.recordset[0].n);
+  }
+  const cols = columnas.join(', ');
+  const ins = await nuevoRequest(pool, iso, timeoutMs).query(`
+    INSERT INTO REPORTE.TBL_GESTIONES_MENSUAL (${cols})
+    SELECT ${cols} FROM (${consulta}) X`);
+  return ins.rowsAffected[0] || 0;
 }
 
 function nuevoRequest(pool, iso, timeoutMs) {
@@ -124,18 +176,27 @@ function nuevoRequest(pool, iso, timeoutMs) {
 }
 
 /**
- * Completa el reporte mensual para una fecha.
- * @returns {{fecha, accion, filasReporteDia, faltantes, insertadas, porCampana}}
+ * Completa el reporte mensual para una fecha. Con crearDia=true, si el día no existe lo crea
+ * (tipo 1 desde la vista + tipo 2).
+ * @returns {{fecha, accion, filasReporteDia, tipo1, faltantes, insertadas, porCampana}}
+ *   tipo1 = filas tipo 1 guardadas (solo al crear); insertadas = filas tipo 2 agregadas.
  */
-async function completarReporteMensual(pool, fecha, { dryRun = false, timeoutMs = 600000 } = {}) {
+async function completarReporteMensual(pool, fecha, { dryRun = false, timeoutMs = 600000, crearDia = false } = {}) {
   const iso = aISO(fecha);
 
   const base = await nuevoRequest(pool, iso, timeoutMs).query(`
     SELECT COUNT_BIG(*) AS n FROM REPORTE.TBL_GESTIONES_MENSUAL WITH (NOLOCK) WHERE FECHA_GESTION = @ini`);
   const filasReporteDia = Number(base.recordset[0].n);
-  if (filasReporteDia === 0) {
-    // El job antiguo aún no procesó el día: lo tomará él completo. No hace falta contar.
-    return { fecha: iso, accion: 'esperar_job', filasReporteDia, faltantes: null, insertadas: 0, porCampana: [] };
+  const inicial = decidirAccion({ filasReporteDia, faltantes: null, crearDia });
+  if (inicial === 'esperar_job') {
+    // El día aún no existe: lo crea completo el job diario. No hace falta contar.
+    return { fecha: iso, accion: 'esperar_job', filasReporteDia, tipo1: 0, faltantes: null, insertadas: 0, porCampana: [] };
+  }
+  let tipo1 = 0;
+  if (inicial === 'crear') {
+    if (iso >= hoyLima()) throw new Error(`No se crea el día ${iso}: el de hoy lo muestra la vista en vivo`);
+    // Primero tipo 1: el supervisor de tipo 2 se toma de lo que el reporte ya muestra ese día.
+    tipo1 = await cargarTipo1(pool, iso, { dryRun, timeoutMs });
   }
 
   const conteo = await nuevoRequest(pool, iso, timeoutMs).query(`
@@ -148,9 +209,9 @@ async function completarReporteMensual(pool, fecha, { dryRun = false, timeoutMs 
   }));
   const faltantes = porCampana.reduce((a, r) => a + r.n, 0);
 
-  const accion = decidirAccion({ filasReporteDia, faltantes });
-  const resultado = { fecha: iso, accion, filasReporteDia, faltantes, insertadas: 0, porCampana };
-  if (accion !== 'completar' || dryRun) return resultado;
+  const accion = inicial === 'crear' ? 'crear' : decidirAccion({ filasReporteDia, faltantes });
+  const resultado = { fecha: iso, accion, filasReporteDia, tipo1, faltantes, insertadas: 0, porCampana };
+  if (faltantes === 0 || dryRun) return resultado;
 
   const cols = COLUMNAS.join(', ');
   const ins = await nuevoRequest(pool, iso, timeoutMs).query(`
@@ -174,4 +235,6 @@ async function completarTrasIngesta(pool, fecha, etiqueta) {
   }
 }
 
-module.exports = { completarReporteMensual, completarTrasIngesta, decidirAccion, aISO, diaSiguiente, COLUMNAS };
+module.exports = {
+  completarReporteMensual, completarTrasIngesta, decidirAccion, extraerConsultaTipo1, aISO, diaSiguiente, COLUMNAS,
+};

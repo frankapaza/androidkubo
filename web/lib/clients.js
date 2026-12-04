@@ -84,7 +84,7 @@ module.exports = {
         ],
       },
       reporteGestiones: {
-        displayName: 'Reporte Gestiones — Validación',
+        displayName: 'Reporte Gestiones — Carga diaria',
         color: '#0891b2',
         type: 'ingesta',
         script: path.join(ROOT, 'src/clientes/contactoeficaz/reporte/gestiones.js'),
@@ -92,8 +92,8 @@ module.exports = {
         historyFile: path.join(ROOT, 'descargas/history_reporte_gestiones.json'),
         scheduleKey: 'REPORTE_GESTIONES_SCHEDULE_TIME',
         configSchema: [
-          { key: 'REPORTE_GESTIONES_DIAS_ATRAS', label: 'Días hacia atrás a validar',         type: 'number',   secret: false, hint: 'Revisa REPORTE.TBL_GESTIONES_MENSUAL hasta AYER (nunca hoy) y agrega las gestiones de Wolkvox/IPBusiness que llegaron tarde. Por defecto 7' },
-          { key: 'REPORTE_GESTIONES_SCHEDULE_TIME', label: 'Horario de ejecución (hora Perú)', type: 'time',    secret: false, hint: 'Recomendado 08:00: después del reintento de Wolkvox de las 7am. Solo completa días que el job del reporte ya procesó' },
+          { key: 'REPORTE_GESTIONES_DIAS_ATRAS', label: 'Días hacia atrás a revisar',         type: 'number',   secret: false, hint: 'Revisa REPORTE.TBL_GESTIONES_MENSUAL hasta AYER (nunca hoy): carga completo el día que falte (CRM + Wolkvox/IPBusiness, solo del mes en curso) y agrega las gestiones que llegaron tarde. Por defecto 7' },
+          { key: 'REPORTE_GESTIONES_SCHEDULE_TIME', label: 'Horario de ejecución (hora Perú)', type: 'time',    secret: false, hint: 'Recomendado 08:00: después del reintento de Wolkvox de las 7am. Sin horario el reporte no se carga solo' },
           { key: 'NOTIF_SMTP_HOST',            label: 'SMTP host (notificaciones)',           type: 'text',     secret: false },
           { key: 'NOTIF_SMTP_PORT',            label: 'SMTP puerto',                          type: 'number',   secret: false },
           { key: 'NOTIF_SMTP_USER',            label: 'SMTP usuario',                         type: 'email',    secret: false },
