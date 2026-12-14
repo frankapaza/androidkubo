@@ -242,7 +242,7 @@ function leerConfig() {
       buzon:      parseInt(process.env.INCOBRO_TIP_RES_BUZON || '51', 10),
       sol:        parseInt(process.env.INCOBRO_TIP_SOL_NO_CONTESTA || '0', 10),
     },
-    diasCampana: parseInt(process.env.INCOBRO_DIAS_CAMPANA || '1', 10),
+    diasCampana: parseInt(process.env.INCOBRO_DIAS_CAMPANA || '7', 10), // las listas se marcan varios días después de su vigencia
     diasAtras: parseInt(process.env.INCOBRO_DIAS_ATRAS || '0', 10),
     db: {
       server:   process.env.INCOBRO_DB_SERVER,
