@@ -101,10 +101,16 @@ async function registrarGestiones(pool) {
 
 // Inactiva duplicados en TBL_GESTION_VARIOS para la fecha indicada (DD/MM/YYYY).
 // Retorna la cantidad de registros inactivados.
-async function dedupGestionesVarios(pool, fechaDDMMYYYY) {
+// tipoLote: solo considera gestiones de lotes de ese tipo (CARGA.TBL_LOG_LOTE.ID_TIP_LOT_SI), para no
+// tocar las cargas propias del cliente (Incobro: 12 = carga asterisk del bot).
+async function dedupGestionesVarios(pool, fechaDDMMYYYY, { tipoLote = null } = {}) {
   const req = pool.request();
   req.timeout = 120000;
   req.input('fecha', sql.VarChar(10), fechaDDMMYYYY);
+  if (tipoLote != null) req.input('tipoLote', sql.Int, tipoLote);
+  const filtroLote = tipoLote != null
+    ? 'AND ID_LOT_BI IN (SELECT ID_LOT_BI FROM CARGA.TBL_LOG_LOTE WITH (NOLOCK) WHERE ID_TIP_LOT_SI = @tipoLote)'
+    : '';
   const result = await req.query(`
     UPDATE GSV
     SET GSV.FLG_EST_BO    = 0,
@@ -122,6 +128,7 @@ async function dedupGestionesVarios(pool, fechaDDMMYYYY) {
         FROM CALL.TBL_GESTION_VARIOS
         WHERE FLG_EST_BO = 1
           AND CONVERT(DATE, FEC_GEST_DT) = CONVERT(DATE, @fecha, 103)
+          ${filtroLote}
     ) DUP
     INNER JOIN CALL.TBL_GESTION_VARIOS GSV
       ON GSV.ID_GEST_CALL_BI = DUP.ID_GEST_CALL_BI

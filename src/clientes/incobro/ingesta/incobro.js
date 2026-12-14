@@ -340,6 +340,7 @@ async function cargarIndiceTelefonos(pool, fecha, diasCampana) {
 // El SP de Incobro no usa transacción: si falla el INSERT a CARGA.TBL_CLIENTE_RANKING (FK propia,
 // les pasa también en sus cargas) el resto del lote se registra igual y vacía TMP_GESTION.
 const ERROR_RANKING = 'FK_TBL_CLIENTE_RANKING';
+const TIPO_LOTE_BOT = 12; // CARGA.TBL_LOG_LOTE.ID_TIP_LOT_SI que crea CARGA.SP_EJECUTAR_CARGA_GESTIONES_ASTERISK
 
 async function cargarEnBD(pool, registros, fecha, estado) {
   estado.fase = 'limpiar';
@@ -358,6 +359,21 @@ async function cargarEnBD(pool, registros, fecha, estado) {
     estado.soloCarga = true;
     return null;
   }
+  // El SP crea el ranking solo de clientes que YA tienen gestiones, pero descarta las gestiones de
+  // los que no lo tienen: un cliente nuevo nunca entraría. Se crea antes la fila de ranking (solo
+  // ID_CLIE_BI, el resto por defecto), lo mismo que haría el SP después.
+  if (estado.sinRanking > 0) {
+    estado.fase = 'crear_ranking';
+    const cr = await pool.request().query(`
+      INSERT INTO CARGA.TBL_CLIENTE_RANKING (ID_CLIE_BI)
+      SELECT DISTINCT T.ID_CLIE_BI FROM CARGA.TMP_GESTION T
+      WHERE T.ID_CLIE_BI > 0
+        AND EXISTS (SELECT 1 FROM CARGA.TBL_CLIENTE C WHERE C.ID_CLIE_BI = T.ID_CLIE_BI)
+        AND NOT EXISTS (SELECT 1 FROM CARGA.TBL_CLIENTE_RANKING R WHERE R.ID_CLIE_BI = T.ID_CLIE_BI)`);
+    estado.rankingCreado = cr.rowsAffected[0] || 0;
+    console.log(`[incobro] ranking creado para ${estado.rankingCreado} clientes nuevos (${estado.sinRanking} gestiones)`);
+  }
+
   estado.fase = 'ejecutar';
   try {
     await registrarGestiones(pool);
@@ -371,7 +387,8 @@ async function cargarEnBD(pool, registros, fecha, estado) {
   estado.bdRegistrado = true;
 
   estado.fase = 'dedup_sql';
-  const inact = await dedupGestionesVarios(pool, fechaDDMMYYYY(fecha));
+  // Solo lotes del bot (tipo 12): las cargas propias de Incobro no se tocan.
+  const inact = await dedupGestionesVarios(pool, fechaDDMMYYYY(fecha), { tipoLote: TIPO_LOTE_BOT });
   console.log(`[incobro] dedup SQL: ${inact} duplicados inactivados (${fechaDDMMYYYY(fecha)})`);
   return inact;
 }
@@ -471,7 +488,8 @@ async function ejecutar(cfg) {
     const noIdent = (estado.omitidas?.sin_match || 0) + (estado.omitidas?.ambiguo || 0);
     const detalle = [];
     if (noIdent) detalle.push(`${noIdent} no contestadas sin identificar (sin_match/ambiguo)`);
-    if (estado.sinRanking) detalle.push(`${estado.sinRanking} de clientes sin ranking (el SP de Incobro las descarta)`);
+    if (estado.rankingCreado) detalle.push(`ranking creado para ${estado.rankingCreado} clientes nuevos (${estado.sinRanking} gestiones)`);
+    else if (estado.sinRanking && estado.soloCarga) detalle.push(`${estado.sinRanking} de clientes sin ranking (se crea al registrar)`);
     if (estado.avisoRanking) detalle.push(estado.avisoRanking);
     if (detalle.length) estado.detalle = detalle.join(' · ');
 
