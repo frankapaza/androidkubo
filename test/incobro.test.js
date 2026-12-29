@@ -147,15 +147,20 @@ test('describirErrorFetch: agrega la causa al "fetch failed"', () => {
   assert.match(describirErrorFetch(Object.assign(new Error('x'), { name: 'TimeoutError' })), /^timeout/);
 });
 
-test('certs/letsencrypt-ye.pem: intermedio YE2 y Root YE firmada por ISRG Root X2', () => {
+test('certs/letsencrypt-ye.pem: intermedios YE1 y YE2 y Root YE firmada por ISRG Root X2', () => {
+  // El servidor de la API no envía el intermedio y rota entre YE1 y YE2 al renovar (dic-2026 pasó a YE1).
   const fs = require('fs');
   const path = require('path');
   const { X509Certificate } = crypto;
   const pem = fs.readFileSync(path.join(__dirname, '../src/clientes/incobro/ingesta/certs/letsencrypt-ye.pem'), 'utf8');
   const certs = pem.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g).map(p => new X509Certificate(p));
-  assert.strictEqual(certs.length, 2);
-  assert.match(certs[0].subject, /CN=YE2/);
-  assert.match(certs[1].subject, /CN=Root YE/);
-  assert.match(certs[1].issuer, /CN=ISRG Root X2/);
-  assert.ok(certs[0].verify(certs[1].publicKey), 'YE2 firmado por Root YE');
+  const por = cn => certs.find(c => new RegExp(`CN=${cn}(\n|$)`).test(c.subject));
+  const root = por('Root YE');
+  assert.ok(root, 'falta Root YE');
+  assert.match(root.issuer, /CN=ISRG Root X2/);
+  for (const cn of ['YE1', 'YE2']) {
+    const ye = por(cn);
+    assert.ok(ye, `falta el intermedio ${cn}`);
+    assert.ok(ye.verify(root.publicKey), `${cn} firmado por Root YE`);
+  }
 });
